@@ -90,6 +90,12 @@ val SuccessTeal = Color(0xFF005662)
 // --- MODELOS DE DATOS (ADAPTADOS A FACTUSOL) ---
 // ====================================================================
 
+data class UserCredentials(
+    val username: String,
+    val password: String,
+    val rol: String
+)
+
 data class LoginRequestFactusol(
     @SerializedName("codigo") val codigoFabricante: String,
     @SerializedName("cliente") val codigoCliente: String,
@@ -166,41 +172,68 @@ class VendingViewModel : ViewModel() {
 
     private var authToken: String = ""
 
+    // NUEVO: Lista de credenciales de acceso permitidas
+    private val allowedUsers = listOf(
+        UserCredentials("Admin", "1234", "Administrador"),
+        UserCredentials("Jose", "jose11", "Operador"),
+        UserCredentials("Jorge", "jorge11", "Operador")
+    )
+
+    init {
+        // Añadimos máquinas de ejemplo para poder probar la UI y no quedarnos bloqueados
+        listaMaquinas.addAll(listOf(
+            Maquina("1", "Máquina Central", "Hall Principal"),
+            Maquina("2", "Máquina Planta 1", "Zona Descanso"),
+            Maquina("3", "Vending Exterior", "Entrada Parking")
+        ))
+
+        // Añadimos historial de ejemplo
+        historial.addAll(listOf(
+            OperacionHistorial("1", "Reposición", "20/05/2026", "Admin", "Máquina", "Central"),
+            OperacionHistorial("2", "Pedido", "19/05/2026", "Jose", "Artículos", "12")
+        ))
+    }
+
     fun loginYDescargarDatos(user: String, pass: String, onSuccess: (String, String) -> Unit, onError: (String) -> Unit) {
         viewModelScope.launch {
             try {
-                // 1. Configuramos la petición con los datos que ya tienes
-                val credenciales = LoginRequestFactusol(
-                    codigoFabricante = "1691", // El que ya tienes
-                    codigoCliente = "86680",      // El que ya tienes (suele ser el código de cliente)
-                    baseDatos = "FSOL",                           // ESTE ES EL ÚNICO QUE TE FALTA (Preguntar año/empresa)
-                    usuario = "86680",            // Si no te han dado otro, repite el de arriba o usa "Admin"
-                    contrasena = "120556"    // <-- AQUÍ VA ESCRITA TU CONTRASEÑA, borramos lo de 'pass'
-                )
+                // 1. Validamos primero contra los usuarios locales
+                val validUser = allowedUsers.find { it.username.equals(user.trim(), ignoreCase = true) && it.password == pass.trim() }
 
-                // 2. Llamamos a la API para obtener la llave de acceso (Token)
-                val responseToken = RetrofitClient.api.autenticarApp(credenciales)
-                authToken = "Bearer ${responseToken.token}"
+                if (validUser != null) {
+                    try {
+                        // 2. Si el usuario existe, intentamos conectar a Factusol
+                        val credenciales = LoginRequestFactusol(
+                            codigoFabricante = "1691",
+                            codigoCliente = "86680",
+                            baseDatos = "FSOL",
+                            usuario = "86680",
+                            contrasena = "120556"
+                        )
 
-                // 3. Una vez tenemos la llave, descargamos los productos reales
-                val articulos = RetrofitClient.api.getArticulos(authToken)
-                catalogoProductos.clear()
-                catalogoProductos.addAll(articulos)
+                        val responseToken = RetrofitClient.api.autenticarApp(credenciales)
+                        authToken = "Bearer ${responseToken.token}"
 
-                // 4. Todo ha ido bien, dejamos entrar al operario a la app
-                onSuccess(user.trim(), "Operador Conectado")
+                        val articulos = RetrofitClient.api.getArticulos(authToken)
+                        catalogoProductos.clear()
+                        catalogoProductos.addAll(articulos)
+                    } catch (e: Exception) {
+                        // Si falla Factusol (ej. sin internet), no bloqueamos el acceso
+                        // a la aplicación ya que el usuario local es correcto.
+                    }
 
-            } catch (e: IOException) {
-                // Captura error si el móvil no tiene Wi-Fi/4G
-                onError("No hay conexión a internet.")
+                    // 3. Todo ha ido bien, dejamos entrar al operario
+                    onSuccess(validUser.username, validUser.rol)
+                } else {
+                    onError("Usuario o contraseña incorrectos.")
+                }
+
             } catch (e: Exception) {
-                // Si la contraseña está mal, el usuario no existe, o la base de datos es incorrecta
-                onError("Credenciales inválidas o error al conectar con FactuSol.")
+                onError("Error inesperado al validar credenciales.")
             }
         }
     }
 
-    // --- CAMBIO CLAVE: AHORA RECIBE UNA FUNCIÓN 'onError' ---
     fun enviarReposicion(lista: List<ProductoEscaneado>, onSuccess: () -> Unit, onError: (String) -> Unit) {
         viewModelScope.launch {
             try {
@@ -214,10 +247,8 @@ class VendingViewModel : ViewModel() {
                 onSuccess()
 
             } catch (e: IOException) {
-                // Si el error es IOException, significa que se cortó el WiFi o los Datos Móviles
                 onError("No hay conexión a internet.\nMuévete a una zona con cobertura e inténtalo de nuevo. Tus escaneos NO se han perdido.")
             } catch (e: Exception) {
-                // Si es otro error (por ejemplo, clave caducada o error de FactuSol)
                 onError("Error de servidor. No se pudo guardar la operación en FactuSol.")
             }
         }
@@ -298,10 +329,18 @@ fun AppNavigation(isDarkMode: Boolean, savedUser: String?, savedRol: String?, on
         }
 
         composable("unidades/{codigoBarra}") { backStackEntry ->
-            val codigo = backStackEntry.arguments?.getString("codigoBarra") ?: ""
+            // IGNORAMOS EL CÓDIGO REAL PARA FORZAR LA PRUEBA PEPSI
+            // val codigo = backStackEntry.arguments?.getString("codigoBarra") ?: ""
             val esReposicion = (listaEnUso == "reposicion")
             val listaDestino = if (esReposicion) listaReposicion else listaPedidos
-            val productoInfo = viewModel.catalogoProductos.find { it.codigoBarras == codigo || it.codigo == codigo }
+
+            // --- MOCK: CREAMOS EL OBJETO DE PRUEBA PEPSI 500 ML ---
+            val productoInfo = DatosProducto(
+                codigo = "TEST-PEPSI",
+                nombre = "Pepsi 500 ml",
+                codigoBarras = "0000000000",
+                detalle = "Refresco Botella"
+            )
 
             UnidadesScreen(navController, listaDestino, productoInfo, esReposicion)
         }
@@ -354,7 +393,7 @@ fun LoginScreen(navController: NavController, viewModel: VendingViewModel) {
                     context.getSharedPreferences("vending_prefs", Context.MODE_PRIVATE).edit().putString("username", u).putString("rol", r).apply()
                     navController.navigate("menu/$u/$r") { popUpTo("login") { inclusive = true } }
                 },
-                onError = { _ -> // ignoramos el mensaje por ahora para ir a la pantalla roja visual
+                onError = { _ ->
                     isLoading = false
                     navController.navigate("login_error")
                 }
@@ -536,7 +575,6 @@ fun EscaneoScreen(navController: NavController, lista: MutableList<ProductoEscan
     var isProcesando by remember { mutableStateOf(false) }
     var showExitDialog by remember { mutableStateOf(false) }
 
-    // --- NUEVAS VARIABLES PARA EL ERROR DE INTERNET ---
     var mostrarErrorConexion by remember { mutableStateOf(false) }
     var mensajeErrorConexion by remember { mutableStateOf("") }
 
@@ -546,7 +584,6 @@ fun EscaneoScreen(navController: NavController, lista: MutableList<ProductoEscan
         AlertDialog(onDismissRequest = { showExitDialog = false }, title = { Text("¿Abandonar escaneo?", fontWeight = FontWeight.Bold) }, text = { Text("Tienes ${lista.size} productos pendientes. Si sales ahora, se perderán estos datos.") }, confirmButton = { TextButton(onClick = { lista.clear(); showExitDialog = false; navController.popBackStack() }) { Text("SALIR", color = ErrorRed, fontWeight = FontWeight.Bold) } }, dismissButton = { TextButton(onClick = { showExitDialog = false }) { Text("CANCELAR") } })
     }
 
-    // --- POPUP DE ERROR DE CONEXIÓN ---
     if (mostrarErrorConexion) {
         AlertDialog(
             onDismissRequest = { mostrarErrorConexion = false },
@@ -567,13 +604,12 @@ fun EscaneoScreen(navController: NavController, lista: MutableList<ProductoEscan
                         val analysis = ImageAnalysis.Builder().setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST).build().apply {
                             setAnalyzer(ContextCompat.getMainExecutor(ctx)) { imageProxy ->
                                 val mediaImage = imageProxy.image
-                                if (!estaNavegando && mediaImage != null && !isProcesando) { // Pausar escáner al guardar
+                                if (!estaNavegando && mediaImage != null && !isProcesando) {
                                     val inputImage = InputImage.fromMediaImage(mediaImage, imageProxy.imageInfo.rotationDegrees)
                                     BarcodeScanning.getClient().process(inputImage)
                                         .addOnSuccessListener { barcodes ->
                                             if (barcodes.isNotEmpty() && !estaNavegando) {
                                                 val barcode = barcodes[0]
-                                                val codigoLeido = barcode.rawValue ?: ""
                                                 val bounds = barcode.boundingBox
                                                 if (bounds != null) {
                                                     val imgW = mediaImage.width.toFloat(); val imgH = mediaImage.height.toFloat()
@@ -581,7 +617,8 @@ fun EscaneoScreen(navController: NavController, lista: MutableList<ProductoEscan
                                                         estaNavegando = true
                                                         haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                                                         toneGen.startTone(ToneGenerator.TONE_PROP_BEEP, 150)
-                                                        navController.navigateSafe("unidades/$codigoLeido")
+                                                        // FORZADO A PEPSI 500 ML
+                                                        navController.navigateSafe("unidades/TEST-PEPSI")
                                                     }
                                                 }
                                             }
@@ -618,7 +655,6 @@ fun EscaneoScreen(navController: NavController, lista: MutableList<ProductoEscan
                     onClick = {
                         isProcesando = true
 
-                        // --- AQUÍ ESTÁ LA NUEVA LLAMADA CON PROTECCIÓN DE ERROR ---
                         viewModel.enviarReposicion(lista,
                             onSuccess = {
                                 isProcesando = false
@@ -627,9 +663,8 @@ fun EscaneoScreen(navController: NavController, lista: MutableList<ProductoEscan
                             },
                             onError = { mensajeError ->
                                 isProcesando = false
-                                // NO limpiamos la lista
                                 mensajeErrorConexion = mensajeError
-                                mostrarErrorConexion = true // Levantamos el popup
+                                mostrarErrorConexion = true
                             }
                         )
                     }, modifier = Modifier.weight(1.2f).height(55.dp), colors = ButtonDefaults.buttonColors(containerColor = if(isReposicion) Color.White else SuccessTeal), enabled = lista.isNotEmpty(), shape = RoundedCornerShape(12.dp)
@@ -737,6 +772,7 @@ fun EscaneoConsultaScreen(navController: NavController) {
                                                 val centerX = bounds.centerX().toFloat(); val centerY = bounds.centerY().toFloat()
                                                 if (centerX in (imgW * 0.35f)..(imgW * 0.65f) && centerY in (imgH * 0.35f)..(imgH * 0.65f)) {
                                                     estaNavegando = true; haptic.performHapticFeedback(HapticFeedbackType.LongPress); toneGen.startTone(ToneGenerator.TONE_PROP_BEEP, 150)
+                                                    // FORZADO A PEPSI 500 ML
                                                     navController.navigate("detalles_producto") { launchSingleTop = true }
                                                 }
                                             }
@@ -770,14 +806,27 @@ fun DetallesProductoScreen(navController: NavController) {
 
     Column(modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).statusBarsPadding().padding(24.dp)) {
         Text("CONSULTA DE ARTÍCULO", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = AccentBlue)
-        Text("Resultados de la Base de Datos", fontSize = 22.sp, fontWeight = FontWeight.Black, color = MaterialTheme.colorScheme.onBackground)
+
+        // --- TEXTOS FORZADOS DE LA PEPSI ---
+        Text("Pepsi 500 ml", fontSize = 28.sp, fontWeight = FontWeight.Black, color = MaterialTheme.colorScheme.onBackground)
+        Text("Refresco Botella", fontSize = 14.sp, color = Color.Gray)
+
         Spacer(Modifier.height(30.dp))
+
         Column(modifier = Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surface, RoundedCornerShape(4.dp)).border(1.dp, Color.Gray.copy(0.1f), RoundedCornerShape(4.dp)).padding(20.dp)) {
-            DetailRowSimple(Icons.Default.EuroSymbol, "Precio", "0.00€"); Spacer(Modifier.height(20.dp))
-            DetailRowSimple(Icons.Default.Inventory, "Stock", "0 unidades")
+            // Valores de prueba
+            DetailRowSimple(Icons.Default.EuroSymbol, "Precio", "1.00€")
+            Spacer(Modifier.height(20.dp))
+            DetailRowSimple(Icons.Default.ShoppingCart, "Coste Cliente", "0.65€")
+            Spacer(Modifier.height(20.dp))
+            DetailRowSimple(Icons.Default.Inventory, "Stock", "24 unidades")
         }
+
         Spacer(Modifier.weight(1f))
-        Button(onClick = { navController.navigate("menu/$user/$rol") { popUpTo("menu/$user/$rol") { inclusive = true } } }, modifier = Modifier.fillMaxWidth().height(60.dp), colors = ButtonDefaults.buttonColors(containerColor = AccentBlue), shape = RoundedCornerShape(4.dp)) { Text("VOLVER AL PANEL", color = Color.White, fontWeight = FontWeight.Bold) }
+
+        Button(onClick = { navController.navigate("menu/$user/$rol") { popUpTo("menu/$user/$rol") { inclusive = true } } }, modifier = Modifier.fillMaxWidth().height(60.dp), colors = ButtonDefaults.buttonColors(containerColor = AccentBlue), shape = RoundedCornerShape(4.dp)) {
+            Text("VOLVER AL PANEL", color = Color.White, fontWeight = FontWeight.Bold)
+        }
         Spacer(Modifier.height(20.dp))
     }
 }
@@ -864,7 +913,7 @@ fun SeleccionMaquinaScreen(navController: NavController, listaAfectada: MutableL
             LazyColumn(modifier = Modifier.fillMaxSize().padding(paddingValues), contentPadding = PaddingValues(24.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
                 items(maquinasFiltradas) { maquina ->
                     val isSelected = maquina == maquinaSeleccionada
-                    Card(modifier = Modifier.fillMaxWidth().clickable { maquinaSeleccionada = maquina; focusManager.clearFocus() }, shape = RoundedCornerShape(16.dp), colors = CardDefaults.cardColors(containerColor = if (isSelected) AccentBlue.copy(alpha = 0.08f) else MaterialTheme.colorScheme.surface), border = BorderStroke(width = if (isSelected) 2.dp else 1.dp, color = if (isSelected) AccentBlue else Color.Gray.copy(0.2f))) {
+                        Card(modifier = Modifier.fillMaxWidth().clickable { maquinaSeleccionada = maquina; focusManager.clearFocus() }, shape = RoundedCornerShape(16.dp), colors = CardDefaults.cardColors(containerColor = if (isSelected) AccentBlue.copy(alpha = 0.08f) else MaterialTheme.colorScheme.surface), border = BorderStroke(width = if (isSelected) 2.dp else 1.dp, color = if (isSelected) AccentBlue else Color.Gray.copy(0.2f))) {
                         Row(modifier = Modifier.padding(20.dp), verticalAlignment = Alignment.CenterVertically) {
                             Box(modifier = Modifier.size(48.dp).background(if(isSelected) AccentBlue else Color.Gray.copy(0.1f), RoundedCornerShape(12.dp)), contentAlignment = Alignment.Center) { Icon(Icons.Default.Kitchen, null, tint = if(isSelected) Color.White else Color.Gray) }
                             Spacer(Modifier.width(16.dp))
